@@ -1,0 +1,14 @@
+# Core (validated on Python 3.12, CPU)
+torch>=2.5
+numpy>=2.1
+pandas>=2.2
+matplotlib>=3.8
+
+# Data download / preprocessing
+requests>=2.31
+cdsapi>=0.7          # ERA5 download (needs ~/.cdsapirc credentials)
+xarray>=2024.0       # read ERA5 NetCDF
+netCDF4>=1.6         # NetCDF backend for xarray
+
+# Baselines (step 5) reuse Time-Series-Library; see TSLib/requirements.txt
+einops>=0.8

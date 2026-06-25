@@ -1,0 +1,44 @@
+# ── Privacy: contains personal phone numbers (do NOT publish) ──
+documents/author-info.md
+
+# ── Large data (exceeds GitHub limits; re-download via scripts) ──
+code/data_raw/
+code/data_processed/
+
+# ── Training artifacts (checkpoints / predictions / logs) ──
+code/results/*.pt
+code/results/*.npz
+code/results/runs/
+code/results/runs_logs/
+code/results/runs_oldLNHF/
+code/results/runs_oldNOCORR/
+code/results/*.log
+# keep the aggregated metrics table:
+!code/results/metrics.csv
+
+# ── Third-party Time-Series-Library clone (see code/README.md) ──
+code/TSLib/
+
+# ── Python ──
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ipynb_checkpoints/
+
+# ── LaTeX build artifacts ──
+*.aux
+*.bbl
+*.blg
+*.log
+*.out
+*.toc
+*.synctex.gz
+*.fdb_latexmk
+*.fls
+LNHF_Transformer.pdf
+cover_letter.pdf
+
+# ── OS / editor ──
+.DS_Store
+.idea/
+.vscode/

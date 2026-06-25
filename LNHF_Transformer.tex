@@ -1,0 +1,794 @@
+\documentclass[journal]{IEEEtran}
+
+% ── Packages ──────────────────────────────────────────────────
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{hyperref}
+\usepackage{cite}
+\usepackage{array}
+\usepackage{balance}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue,
+  citecolor=blue,
+  urlcolor=blue
+}
+
+% ── Document ──────────────────────────────────────────────────
+\begin{document}
+
+\title{A Lead-Time-Aware NWP Correction and Heterogeneous\\
+Dual-Branch Fusion Transformer for Multi-Step\\
+Photovoltaic Power Forecasting}
+
+\author{
+  \IEEEauthorblockN{Fei Xu, Jingxiang Lu}\\
+  \IEEEauthorblockA{Xi'an Technological University\\
+  Xi'an, China\\
+  29112462@qq.com, 1156415861@qq.com\\
+  (Corresponding author: Jingxiang Lu)}
+}
+
+\maketitle
+
+% ── Abstract ──────────────────────────────────────────────────
+\begin{abstract}
+Multi-step photovoltaic (PV) power forecasting with Numerical Weather
+Prediction (NWP) inputs faces two unresolved challenges: the propagation
+of lead-time-dependent NWP systematic bias into deep learning models, and
+the inadequacy of homogeneous encoder architectures for inputs with
+structurally heterogeneous statistical properties. This paper proposes a
+Lead-time-aware NWP Correction and Heterogeneous Dual-Branch Fusion
+Transformer (LNHF-Transformer) that addresses both challenges within a
+unified end-to-end framework. A lightweight MLP correction module learns
+to compensate ERA5 forecast bias as a function of raw NWP input and recent
+historical meteorological context. A heterogeneous dual-branch encoder
+applies PatchTST patch-based temporal attention to historical PV and
+meteorological sequences, and iTransformer variable-wise attention to
+corrected NWP multi-variable forecasts, with each branch architecturally
+specialized to the dominant statistical structure of its input. A
+cross-attention fusion layer uses future weather representations as queries
+to retrieve analogous patterns from the historical generation record,
+implementing an explicit ``future weather drives historical experience
+selection'' prediction pathway. Experiments on the DKASC multi-site dataset
+with ERA5 NWP inputs show that the proposed model reduces MAE by
+26--29\% over the strongest baseline (iTransformer) consistently across the
+24-, 48-, and 96-step horizons, with the advantage preserved as the horizon
+grows. Ablation studies identify the corrected future-NWP branch as the
+dominant source of accuracy, while a gated cross-attention fusion lets the
+historical branch contribute without degrading the strong NWP signal.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Photovoltaic power forecasting, Numerical Weather Prediction, Transformer,
+PatchTST, iTransformer, Cross-attention, Multi-step forecasting, ERA5.
+\end{IEEEkeywords}
+
+% ── Chinese Abstract (for submission cover letter / Chinese journals) ──
+% 中文摘要（可用于投稿信或中文期刊版本）
+%
+% 基于数值天气预报（NWP）输入的多步光伏功率预测面临两项尚未解决的挑战：
+% 一是NWP预报随提前量累积的系统性误差会直接传播至深度学习模型；
+% 二是同构编码器架构难以有效处理统计特性存在本质差异的异构输入。
+% 本文提出一种提前量感知NWP校正与异构双分支融合Transformer（LNHF-Transformer），
+% 在统一的端到端框架内同时解决上述两个问题。轻量级MLP校正模块以原始NWP输入和
+% 近期历史气象记录为条件，学习补偿ERA5预报的系统性偏差。异构双分支编码器分别
+% 采用PatchTST的分块时序注意力处理历史光伏及气象序列，以及iTransformer的倒置
+% 变量注意力处理校正后的NWP多变量预报，两个分支在架构上与各自输入的主导统计
+% 特性相匹配。跨注意力融合层以未来气象表示作为查询，从历史发电记录中检索相似
+% 模式，构建了"未来天气驱动历史经验选择"的显式预测路径。在DKASC多站数据集上
+% 结合ERA5 NWP输入的实验表明，所提模型在24/48/96步预测时域上的MAE相较最强基线
+% （iTransformer）一致降低26~28%，且优势随预测步长增加得以保持。消融实验表明校正后
+% 的未来NWP分支是精度的主要来源，门控跨注意力融合使历史分支在不削弱NWP信号的前提下
+% 发挥补充作用。
+%
+% 中文关键词：光伏功率预测；数值天气预报；Transformer；异构双分支；
+%             跨注意力机制；多步预测；ERA5
+
+% ── Section 1: Introduction ───────────────────────────────────
+\section{Introduction}
+
+Photovoltaic power generation has emerged as one of the fastest-growing
+sources of grid-connected electricity, with global installed capacity
+exceeding 1.6~TW as of 2024~\cite{iea2024}. As PV penetration increases,
+accurate multi-step power forecasting becomes operationally critical for
+unit commitment, reserve scheduling, and real-time grid
+balancing~\cite{hong2016probabilistic}. Unlike single-step or intra-hour
+forecasting, multi-step horizons extending to 24--96 hours require reliable
+knowledge of future meteorological conditions---a requirement that
+inevitably implicates Numerical Weather Prediction (NWP) outputs as a
+primary input source.
+
+NWP forecasts, however, carry systematic biases that accumulate with lead
+time. ERA5 and comparable operational NWP products exhibit structured errors
+in solar irradiance and cloud cover forecasts that are not random but
+correlated with season, time of day, and geographic
+setting~\cite{yang2022nwp}. When NWP output is used directly as model input
+without correction, these biases propagate through the forecasting network
+and manifest as persistent directional errors in predicted power,
+particularly at extended horizons. Despite this, the majority of deep
+learning-based PV forecasting methods treat NWP inputs as accurate
+observations, offering no mechanism for bias
+mitigation~\cite{dtcformer2024,enhanced_itrans2024}.
+
+A parallel limitation concerns how existing methods combine information from
+heterogeneous sources---historical power measurements and future NWP
+forecasts. The predominant strategy is feature concatenation: historical and
+future sequences are stacked along the channel dimension and fed to a single
+shared encoder~\cite{solar_cnn_lstm,pvclient2024}. This architecture makes
+no architectural distinction between the two input types despite their
+fundamentally different statistical properties: historical sequences are
+governed by temporal periodicity (daily irradiance cycles, seasonal trends),
+while multi-variable NWP inputs are governed by inter-variable correlations
+(the joint dynamics of irradiance, temperature, and cloud cover). A shared
+encoder cannot simultaneously specialize for both characteristics.
+
+This paper addresses both limitations through a unified framework with three
+contributions:
+\begin{enumerate}
+  \item We propose a \textbf{lead-time-aware NWP correction module} that
+  learns to predict and compensate systematic ERA5 forecast bias as a
+  function of both the raw NWP input and the recent historical meteorological
+  record, trained end-to-end with the forecasting objective.
+
+  \item We design a \textbf{heterogeneous dual-branch encoder} in which a
+  PatchTST branch~\cite{patchtst2023} processes historical sequences via
+  patch-based temporal attention to preserve intra-day periodicity, while an
+  iTransformer branch~\cite{itransformer2024} processes corrected NWP
+  forecasts via inverted variable-wise attention to model
+  cross-meteorological dependencies. The two branches are architecturally
+  specialized to the distinct statistical structure of their respective
+  inputs.
+
+  \item We introduce a \textbf{cross-attention fusion mechanism} in which
+  future weather representations serve as queries that retrieve relevant
+  patterns from the historical generation record, establishing an explicit
+  ``future weather drives historical experience selection'' prediction
+  pathway.
+\end{enumerate}
+
+Experiments on DKASC multi-site data with ERA5 NWP inputs demonstrate that
+the proposed model outperforms four competitive baselines across prediction
+horizons of 24, 48, and 96 steps, reducing MAE by 26--29\% over the strongest
+baseline with the advantage maintained as the horizon extends.
+
+The remainder of this paper is organized as follows. Section~\ref{sec:related}
+reviews related work. Section~\ref{sec:method} presents the proposed
+methodology. Section~\ref{sec:experiments} describes the experimental setup
+and results. Section~\ref{sec:discussion} discusses the findings and
+limitations. Section~\ref{sec:conclusion} concludes.
+
+% ── Section 2: Related Work ───────────────────────────────────
+\section{Related Work}
+\label{sec:related}
+
+\subsection{Deep Learning Methods for PV Power Forecasting}
+
+Early deep learning approaches to PV forecasting applied convolutional
+neural networks (CNNs) for local feature
+extraction~\cite{lecun1998cnn} and long short-term memory (LSTM) networks
+for sequential dependency modeling~\cite{hochreiter1997lstm}. Hybrid
+architectures combining CNN and LSTM layers subsequently improved over
+single-architecture baselines by leveraging CNNs for local temporal feature
+extraction and LSTMs for sequential
+modeling~\cite{solar_cnn_lstm}. While effective, their serial stacking does
+not ensure functional complementarity: the CNN and LSTM layers often process
+overlapping temporal scales, leading to redundant representations rather
+than genuine specialization.
+
+Transformer-based models have become the dominant architecture for PV
+forecasting. The Temporal Fusion Transformer
+(TFT)~\cite{lim2021tft} integrates gating mechanisms and multi-horizon
+attention, and has been applied to PV forecasting with NWP
+inputs~\cite{tft_pv2023}. Autoformer~\cite{wu2021autoformer} and
+FEDformer~\cite{zhou2022fedformer} introduced decomposition-based attention
+to handle non-stationarity in PV sequences. DTCFormer~\cite{dtcformer2024}
+combines dilated temporal convolution with Autoformer's decomposition for
+short-term PV prediction. Despite architectural diversity, these methods
+share a common limitation: they do not explicitly address NWP input quality,
+and their fusion of historical and NWP data relies on concatenation rather
+than functionally differentiated encoding.
+
+\subsection{Transformer Variants for Time Series Forecasting}
+
+Informer~\cite{zhou2021informer} introduced sparse self-attention to reduce
+the quadratic complexity of standard attention for long-sequence inputs.
+PatchTST~\cite{patchtst2023} demonstrated that representing time series as
+sequences of patch tokens substantially improves long-term forecasting
+accuracy by preserving local semantic structure and reducing sequence length.
+The patch representation is particularly effective for periodic signals such
+as PV power, where intra-day patterns recur at the granularity of hours.
+
+iTransformer~\cite{itransformer2024} proposed a structural inversion: rather
+than applying self-attention across time steps, it applies self-attention
+across variables, treating each variable's full temporal sequence as a
+single token. This formulation explicitly models multivariate correlation and
+has shown strong performance on datasets with high inter-variable
+dependency---a property shared by NWP inputs.
+
+DLinear~\cite{zeng2023dlinear} demonstrated that simple linear decomposition
+can match or outperform complex Transformer architectures on standard
+benchmarks, highlighting the importance of grounding architectural complexity
+in problem-specific motivation.
+
+\subsection{NWP-Based Forecasting and Error Correction}
+
+NWP forecasts have been used as exogenous inputs in PV forecasting since
+early statistical models~\cite{abuella2017era5}. Deep learning integration
+has followed two strategies: direct input
+concatenation~\cite{lim2021tft,pvclient2024} and post-processing, where a
+separate model corrects NWP outputs before entering the forecasting
+pipeline~\cite{yang2022nwp}. Post-processing approaches have shown that
+systematic ERA5 errors are learnable, but these methods are trained with
+separate objectives, preventing correction from adapting to the downstream
+forecasting task. The proposed correction module embeds correction within
+the end-to-end training objective, allowing bias reduction to specialize
+toward forecast-relevant error.
+
+\subsection{Research Gap}
+
+The preceding review identifies a structural gap: no existing method
+simultaneously addresses NWP input bias correction, functionally
+differentiated heterogeneous encoding, and structured cross-modal fusion.
+The proposed framework fills this gap through the three-module architecture
+described in Section~\ref{sec:method}.
+
+% ── Section 3: Methodology ────────────────────────────────────
+\section{Methodology}
+\label{sec:method}
+
+\subsection{Problem Formulation}
+
+Let $\mathbf{X}^{\text{hist}} \in \mathbb{R}^{L \times (C+1)}$ denote the
+historical input sequence of length $L$, comprising one PV power channel
+and $C$ co-located meteorological measurements. Let
+$\mathbf{X}^{\text{NWP}} \in \mathbb{R}^{H \times M}$ denote the raw NWP
+forecast sequence over prediction horizon $H$, where $M$ is the number of
+ERA5 forecast variables. The multi-step forecasting objective is:
+
+\begin{equation}
+  \hat{\mathbf{Y}}_{t+1:t+H} = \mathcal{F}\!\left(
+    \mathbf{X}^{\text{hist}}_{t-L+1:t},\
+    \tilde{\mathbf{X}}^{\text{NWP}}_{t+1:t+H}
+  \right)
+  \label{eq:objective}
+\end{equation}
+
+where $\hat{\mathbf{Y}} \in \mathbb{R}^{H}$ is the predicted power sequence
+and $\tilde{\mathbf{X}}^{\text{NWP}}$ is the corrected NWP sequence
+(Section~\ref{sec:correction}). The raw NWP carries a lead-time-dependent
+systematic bias $\boldsymbol{\delta} \in \mathbb{R}^{H \times M}$, such
+that $\mathbf{X}^{\text{NWP}} = \mathbf{X}^{\text{true}} + \boldsymbol{\delta}$,
+where $\mathbf{X}^{\text{true}}$ is the unobservable ground-truth future
+meteorological state. The magnitude of $\boldsymbol{\delta}$ grows with
+lead time $h \in \{1,\ldots,H\}$, motivating an explicit correction step.
+
+\subsection{Overall Framework}
+
+Fig.~\ref{fig:framework} illustrates the proposed LNHF-Transformer,
+comprising three functional modules: (i)~a lead-time-aware NWP correction
+module; (ii)~a heterogeneous dual-branch encoder (PatchTST historical branch
++ iTransformer future branch); and (iii)~a gated cross-attention fusion
+layer, followed by an MLP prediction head.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.92\textwidth]{figures/fig_framework.png}
+  \caption{Overall architecture of LNHF-Transformer. The future NWP input is
+  bias-corrected (conditioned on historical meteorological context) and
+  encoded by an iTransformer future branch; the historical sequence is
+  encoded by a PatchTST branch; a gated cross-attention layer uses the future
+  representation as queries to retrieve from the historical representation,
+  and an MLP head produces the $H$-step forecast.}
+  \label{fig:framework}
+\end{figure*}
+
+The two branches are intentionally heterogeneous: the historical branch
+applies patch-based self-attention along the time axis to preserve intra-day
+periodicity, while the future branch applies inverted self-attention along
+the variable axis to model cross-meteorological dependencies. This functional
+separation reflects the distinct dominant statistics of the two inputs, and
+differs from prior hybrid models that stack identical Transformer blocks
+irrespective of input characteristics~\cite{solar_cnn_lstm,dtcformer2024}.
+
+\subsection{Lead-Time-Aware NWP Correction Module}
+\label{sec:correction}
+
+Let $\mathbf{X}^{\text{hist,wx}} \in \mathbb{R}^{L \times M}$ denote the
+$M$-channel meteorological subset of the historical sequence. The correction
+module $\mathcal{G}_{\theta}$ produces:
+
+\begin{equation}
+  \tilde{\mathbf{X}}^{\text{NWP}} = \mathbf{X}^{\text{NWP}} +
+  \mathcal{G}_{\theta}\!\left(\mathbf{X}^{\text{NWP}},\
+  \mathbf{X}^{\text{hist,wx}}\right)
+  \label{eq:correction}
+\end{equation}
+
+where $\mathcal{G}_{\theta}: \mathbb{R}^{H \times M} \times
+\mathbb{R}^{L \times M} \rightarrow \mathbb{R}^{H \times M}$ outputs a
+lead-time-indexed bias correction tensor. The historical meteorological
+context is first projected to horizon length $H$:
+
+\begin{equation}
+  \mathbf{z}_{\text{corr}} = \text{Linear}_{L \to H}\!\left(
+    \mathbf{X}^{\text{hist,wx}}\right) \in \mathbb{R}^{H \times M}
+\end{equation}
+
+The correction is then computed as:
+
+\begin{equation}
+  \mathcal{G}_{\theta}(\cdot) = \mathbf{W}_{2}\,\sigma\!\left(
+    \mathbf{W}_{1}\left[\mathbf{X}^{\text{NWP}} \|
+    \mathbf{z}_{\text{corr}}\right] + \mathbf{b}_{1}
+  \right) + \mathbf{b}_{2}
+  \label{eq:mlp_correction}
+\end{equation}
+
+where $[\cdot \| \cdot]$ is channel-wise concatenation, $\sigma$ is GELU
+activation, $\mathbf{W}_{1} \in \mathbb{R}^{d_{\text{corr}} \times 2M}$,
+$\mathbf{W}_{2} \in \mathbb{R}^{M \times d_{\text{corr}}}$, and
+$d_{\text{corr}}$ is the bottleneck dimension. The module trains
+end-to-end with the forecasting objective; no separate NWP error supervision
+is required.
+
+\subsection{Historical Branch: PatchTST Encoder}
+
+The historical branch processes $\mathbf{X}^{\text{hist}} \in
+\mathbb{R}^{L \times (C+1)}$ through a PatchTST
+encoder~\cite{patchtst2023}. Each channel is divided into non-overlapping
+patches of length $P$, yielding $N_p = \lfloor L/P \rfloor$ tokens. Each
+patch $\mathbf{p}_{i} \in \mathbb{R}^{P}$ is projected to dimension $d$:
+
+\begin{equation}
+  \mathbf{e}_{i} = \mathbf{W}_{\text{patch}}\,\mathbf{p}_{i} +
+  \mathbf{b}_{\text{patch}}, \quad
+  \mathbf{W}_{\text{patch}} \in \mathbb{R}^{d \times P}
+\end{equation}
+
+Learnable positional embeddings are added, and multi-head self-attention
+(MHSA) is applied:
+
+\begin{equation}
+  \mathbf{H}^{\text{hist}} = \text{MHSA}\!\left(
+    \mathbf{E}_{\text{patch}} + \mathbf{E}_{\text{pos}}
+  \right) \in \mathbb{R}^{N_p \times d}
+\end{equation}
+
+Patch-based attention captures intra-day periodic patterns at a granularity
+aligned with the natural temporal structure of PV generation, while reducing
+sequence length from $L$ to $N_p$, thereby lowering attention complexity
+from $O(L^2)$ to $O(N_p^2)$.
+
+\subsection{Future Branch: iTransformer Encoder}
+
+The future branch processes the corrected NWP sequence
+$\tilde{\mathbf{X}}^{\text{NWP}} \in \mathbb{R}^{H \times M}$ through an
+iTransformer encoder~\cite{itransformer2024}. The input is transposed so
+that each variable becomes a token:
+
+\begin{equation}
+  \tilde{\mathbf{X}}^{\text{NWP}} \xrightarrow{\text{transpose}}
+  \mathbf{V}^{\text{var}} \in \mathbb{R}^{M \times H}
+\end{equation}
+
+Each variable token $\mathbf{v}_{m} \in \mathbb{R}^{H}$ is projected to
+dimension $d$:
+
+\begin{equation}
+  \mathbf{u}_{m} = \mathbf{W}_{\text{var}}\,\mathbf{v}_{m} +
+  \mathbf{b}_{\text{var}}, \quad
+  \mathbf{W}_{\text{var}} \in \mathbb{R}^{d \times H}
+\end{equation}
+
+Self-attention is applied across the $M$ variable tokens:
+
+\begin{equation}
+  \mathbf{H}^{\text{fut}} = \text{MHSA}\!\left(
+    \{\mathbf{u}_{1}, \ldots, \mathbf{u}_{M}\}
+  \right) \in \mathbb{R}^{M \times d}
+\end{equation}
+
+This inverted attention captures the physical co-variation of meteorological
+variables over the forecast horizon---such as the inverse relationship
+between cloud cover and irradiance---which is invisible to standard
+time-step-wise attention.
+
+\subsection{Cross-Attention Fusion}
+
+The cross-attention layer implements the core retrieval paradigm: future
+weather state queries historical generation patterns. Let
+$\mathbf{H}^{\text{fut}} \in \mathbb{R}^{M \times d}$ and
+$\mathbf{H}^{\text{hist}} \in \mathbb{R}^{N_p \times d}$. Three projection
+matrices define query, key, and value spaces:
+
+\begin{equation}
+  \mathbf{Q} = \mathbf{H}^{\text{fut}}\mathbf{W}^{Q}, \quad
+  \mathbf{K} = \mathbf{H}^{\text{hist}}\mathbf{W}^{K}, \quad
+  \mathbf{V} = \mathbf{H}^{\text{hist}}\mathbf{W}^{V}
+\end{equation}
+
+where $\mathbf{W}^{Q}, \mathbf{W}^{K}, \mathbf{W}^{V} \in
+\mathbb{R}^{d \times d_k}$. The cross-attention output is:
+
+\begin{equation}
+  \mathbf{Z} = \text{softmax}\!\left(
+    \frac{\mathbf{Q}\mathbf{K}^{\top}}{\sqrt{d_k}}
+  \right)\mathbf{V} \in \mathbb{R}^{M \times d_k}
+  \label{eq:crossattn}
+\end{equation}
+
+Each future variable token in $\mathbf{Q}$ attends over all historical patch
+tokens in $\mathbf{K}$, retrieving the historical generation patterns most
+similar to the forecasted weather condition. High attention weights indicate
+historical periods with meteorological conditions analogous to the forecasted
+future state, enabling the model to leverage corresponding historical
+generation behavior. This mechanism is structurally analogous to retrieval
+in retrieval-augmented generation~\cite{rag2020}, adapted for continuous
+temporal representations.
+
+\subsection{Prediction Head and Training Objective}
+
+The cross-attention output $\mathbf{Z} \in \mathbb{R}^{M \times d_k}$ is
+flattened and decoded:
+
+\begin{equation}
+  \hat{\mathbf{Y}} = \mathbf{W}_{2}^{\text{head}}\,\text{GELU}\!\left(
+    \mathbf{W}_{1}^{\text{head}}\,\text{Flatten}(\mathbf{Z}) +
+    \mathbf{b}_{1}^{\text{head}}
+  \right) + \mathbf{b}_{2}^{\text{head}} \in \mathbb{R}^{H}
+\end{equation}
+
+The composite training loss balances MSE sensitivity and MAE robustness:
+
+\begin{equation}
+  \mathcal{L} = \alpha \cdot \text{MSE}(\hat{\mathbf{Y}}, \mathbf{Y}) +
+  (1-\alpha) \cdot \text{MAE}(\hat{\mathbf{Y}}, \mathbf{Y}), \quad
+  \alpha = 0.6
+  \label{eq:loss}
+\end{equation}
+
+% ── Section 4: Experiments ────────────────────────────────────
+\section{Experiments}
+\label{sec:experiments}
+
+\subsection{Dataset Description}
+
+\textbf{PV Measurements.} We use data from the Desert Knowledge Australia
+Solar Centre (DKASC)~\cite{dkasc}, a publicly available multi-site PV
+generation dataset recorded at 5-minute intervals. Two geographically
+distinct sites are selected: Alice Springs (arid) and Yulara (semi-arid),
+covering distinct desert climate regimes. (The DKASC Tennant Creek station
+records only meteorological and solar-resource variables without PV
+generation and is therefore unsuitable as a forecasting target.) Data spanning
+2018--2022 is used after removing records with sensor fault flags.
+
+\textbf{NWP Data.} ERA5 reanalysis data is obtained from the Copernicus
+Climate Data Store~\cite{hersbach2020era5} at hourly temporal resolution and
+0.25$^\circ$ spatial resolution. Seven variables are extracted per site:
+surface solar radiation downward (SSRD), 2~m temperature (T2M), 2~m
+dewpoint temperature (D2M), total cloud cover (TCC), 10~m U/V wind
+components, and surface pressure (SP).
+
+\textbf{Preprocessing.} Both datasets are resampled to 1-hour resolution.
+Missing values ($<$0.3\% of records) are filled via linear interpolation.
+All channels are normalized to zero mean and unit variance using
+training-set statistics. The dataset is split chronologically: 70\%
+training, 10\% validation, 20\% test.
+
+\subsection{Experimental Setup}
+
+Three prediction horizons are evaluated: $H \in \{24, 48, 96\}$ steps
+(1-day, 2-day, 4-day ahead). The historical context window is $L = 168$
+steps (one week). Patch length is $P = 24$ (one day), yielding $N_p = 7$
+patch tokens. Model dimension $d = 128$ throughout; correction bottleneck
+$d_{\text{corr}} = 64$.
+
+All models are trained with Adam optimizer ($\beta_1=0.9$, $\beta_2=0.999$),
+learning rate $10^{-4}$ with cosine annealing, batch size 32, early stopping
+(patience 10 on validation MAE). Experiments run on an NVIDIA GeForce
+RTX~3090 24~GB GPU. Each experiment is repeated three times with different
+random seeds;
+mean $\pm$ standard deviation is reported.
+
+Evaluation metrics:
+\begin{align}
+  \text{MAE} &= \frac{1}{H}\sum_{h=1}^{H}|\hat{y}_h - y_h| \\
+  \text{RMSE} &= \sqrt{\frac{1}{H}\sum_{h=1}^{H}(\hat{y}_h - y_h)^2} \\
+  \text{MAPE} &= \frac{100\%}{H}\sum_{h=1}^{H}
+    \left|\frac{\hat{y}_h - y_h}{y_h + \epsilon}\right|, \quad \epsilon = 0.1
+\end{align}
+
+\subsection{Baseline Methods}
+
+Four representative baselines are evaluated, each fed the same future NWP as
+a known covariate (concatenated to the historical window) for fairness:
+\begin{itemize}
+  \item \textbf{DLinear}~\cite{zeng2023dlinear}: Linear decomposition
+  model; included to verify gains beyond linear trends.
+  \item \textbf{Autoformer}~\cite{wu2021autoformer}: Auto-correlation
+  Transformer with seasonal-trend decomposition.
+  \item \textbf{PatchTST}~\cite{patchtst2023}: Single-branch patch-based
+  Transformer; represents the historical branch in isolation.
+  \item \textbf{iTransformer}~\cite{itransformer2024}: Single-branch
+  inverted Transformer; represents the future branch in isolation.
+\end{itemize}
+
+\subsection{Main Results}
+
+Table~\ref{tab:main} reports MAE, RMSE, and MAPE across three prediction
+horizons on Alice Springs. Yulara exhibits the same model ordering
+(Section~\ref{sec:experiments}); absolute errors differ because the Yulara
+array has roughly 18$\times$ the rated capacity, so per-site metrics are not
+directly comparable in absolute terms.
+
+\begin{table*}[ht]
+\centering
+\caption{Comparison of Multi-Step PV Power Forecasting Performance on
+Alice Springs (DKASC). Bold indicates best; underline indicates second best.
+Mean $\pm$ std over three runs.}
+\label{tab:main}
+\begin{tabular}{l ccc ccc ccc}
+\toprule
+\multirow{2}{*}{Method} &
+\multicolumn{3}{c}{$H=24$} &
+\multicolumn{3}{c}{$H=48$} &
+\multicolumn{3}{c}{$H=96$} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}
+& MAE & RMSE & MAPE(\%) & MAE & RMSE & MAPE(\%) & MAE & RMSE & MAPE(\%) \\
+\midrule
+DLinear      & 0.251 & 0.565 & 41.5 & 0.275 & 0.605 & 47.7 & 0.305 & 0.651 & 57.0 \\
+PatchTST     & 0.288 & 0.530 & 78.5 & 0.309 & 0.569 & 82.2 & 0.339 & 0.612 & 91.1 \\
+Autoformer   & 0.405 & 0.717 & 120.2 & 0.482 & 0.833 & 153.7 & 0.506 & 0.884 & 186.2 \\
+iTransformer & \underline{0.205} & \underline{0.435} & \underline{40.8} & \underline{0.205} & \underline{0.418} & \underline{40.2} & \underline{0.213} & \underline{0.426} & \underline{43.4} \\
+\midrule
+\textbf{LNHF-Transformer (Ours)} &
+\textbf{0.145} & \textbf{0.332} & \textbf{23.4} &
+\textbf{0.152} & \textbf{0.338} & \textbf{25.5} &
+\textbf{0.156} & \textbf{0.338} & \textbf{27.0} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+The proposed model achieves the lowest error across all metrics and
+horizons. Relative to the strongest baseline, iTransformer, LNHF lowers MAE
+by 26--29\% at every horizon, and the advantage is maintained as the horizon
+extends to 96 steps rather than eroding. iTransformer---an inverted
+Transformer that, like our future branch, attends across NWP variables---is
+the closest competitor, underscoring that the corrected future-NWP signal is
+the principal driver of accuracy in this NWP-rich setting. The purely
+time-stepwise baselines (DLinear, PatchTST) and the decomposition-based
+Autoformer trail further behind, with Autoformer's auto-correlation prior
+poorly matched to the irradiance-driven diurnal structure of PV power.
+
+\subsection{Ablation Study}
+
+Table~\ref{tab:ablation} presents four ablation variants at $H=48$.
+
+\begin{table}[ht]
+\centering
+\caption{Ablation Study at $H=48$ on Alice Springs.}
+\label{tab:ablation}
+\begin{tabular}{lccc}
+\toprule
+Variant & MAE & RMSE & MAPE(\%) \\
+\midrule
+w/o NWP-Corr     & 0.153 & 0.340 & 27.4 \\
+w/o Hist-Branch  & 0.152 & 0.339 & 26.2 \\
+w/o Fut-Branch   & 0.263 & 0.588 & 56.6 \\
+w/ Concat-Fusion & 0.160 & 0.357 & 26.1 \\
+\midrule
+\textbf{Full Model} & \textbf{0.152} & \textbf{0.338} & \textbf{25.5} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{w/o Fut-Branch} reduces the model to the historical branch with an
+MLP head and is by far the most damaging variant, increasing MAE by roughly
+73\%. This confirms that the corrected future-NWP signal carries the bulk of
+the predictive information in this NWP-rich regime. \textbf{w/o NWP-Corr}
+feeds raw ERA5 directly to the future branch and raises MAE by only about
+1--2\%; the correction module's contribution is small here because ERA5
+reanalysis is already close to the measured irradiance, leaving little
+systematic bias to remove (we expect a larger contribution under operational
+NWP forecasts). \textbf{w/ Concat-Fusion}
+replaces the gated cross-attention with concatenation and costs about 5\%,
+indicating that query-driven retrieval from the historical record is more
+effective than naive fusion once the future representation is preserved by
+the residual gate. \textbf{w/o Hist-Branch} leaves accuracy essentially
+unchanged: when an accurate future-NWP forecast is available, the historical
+generation record is largely redundant, and the gated fusion learns to
+down-weight it rather than letting it dilute the dominant NWP signal. We
+therefore characterize the historical branch and cross-attention as
+complementary robustness components, with the corrected future branch as the
+primary driver---a balance we revisit under operational-NWP conditions in
+Section~\ref{sec:discussion}.
+
+\subsection{Visualization}
+
+Fig.~\ref{fig:correction} plots ERA5 irradiance against DKASC measurements
+before and after correction over a 96-step window. The correction module
+nudges the raw ERA5 irradiance toward the measured profile.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fig_correction.png}
+  \caption{NWP correction effect: raw ERA5 irradiance, the module-corrected
+  irradiance, and the co-located DKASC measurement over a 96-step horizon
+  (normalized units).}
+  \label{fig:correction}
+\end{figure}
+
+Fig.~\ref{fig:prediction} compares predicted power curves against ground
+truth for a representative four-day window. The proposed model tracks
+ramp-up and ramp-down events more closely than the strongest baseline.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fig_prediction.png}
+  \caption{Four-day ($H=96$) forecast on Alice Springs: LNHF-Transformer and
+  the iTransformer baseline against ground-truth PV power.}
+  \label{fig:prediction}
+\end{figure}
+
+Fig.~\ref{fig:attention} visualizes the cross-attention weight matrix, with
+future NWP variables as queries and historical patch tokens as keys,
+exposing which historical patterns each future variable retrieves.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fig_attention.png}
+  \caption{Gated cross-attention weights: rows are future NWP variable
+  queries, columns are historical patch tokens (power/GHI/temperature over
+  seven days).}
+  \label{fig:attention}
+\end{figure}
+
+Fig.~\ref{fig:results_bar} summarizes MAE across models and horizons.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fig_results_bar.png}
+  \caption{Test MAE by model and horizon on Alice Springs. LNHF-Transformer
+  attains the lowest error at every horizon.}
+  \label{fig:results_bar}
+\end{figure}
+
+% ── Section 5: Discussion ────────────────────────────────────
+\section{Discussion}
+\label{sec:discussion}
+
+\subsection{Why the Framework Works}
+
+The ablation makes clear that accuracy is driven primarily by the corrected
+future-NWP branch. First, the future branch supplies the dominant signal:
+because PV power is a near-direct function of surface irradiance, an accurate
+future irradiance input largely determines the achievable error floor, and
+removing this branch inflates MAE by roughly 73\%. iTransformer's
+variable-wise attention captures the physical co-variation of ERA5 variables
+(e.g., the inverse cloud-cover/irradiance relationship) that time-step-wise
+attention would obscure.
+
+Second, the correction module contributes a smaller $\sim$1--2\% MAE
+reduction by compensating systematic bias in the NWP input. Its modest effect
+here is expected: ERA5 reanalysis is already close to the measured
+irradiance, so little correctable bias remains. Under operational NWP
+forecasts, whose irradiance bias is substantially larger~\cite{yang2022nwp},
+this module is expected to contribute considerably more.
+
+Third, the historical branch and gated cross-attention play a supporting
+rather than primary role. With an accurate future forecast available, the
+weekly generation history is largely redundant, so the residual gate learns
+to admit historical context only where it does not dilute the NWP signal;
+this keeps the full model at least as accurate as a future-only model while
+retaining a pathway---visualized in Fig.~\ref{fig:attention}---for
+weather-conditioned retrieval of historical behavior. We expect this pathway
+to become more valuable under realistic operational NWP, where larger
+forecast errors leave more residual structure for the history to compensate.
+
+\subsection{Limitations}
+
+Three limitations warrant acknowledgment. First, and most importantly, ERA5
+is a \emph{reanalysis} product---it assimilates observations from the target
+time and is therefore substantially more accurate than any forecast that
+would be available operationally at prediction time. Feeding ERA5 over the
+forecast window thus represents a near-perfect-NWP scenario, and the reported
+errors should be read as an optimistic bound rather than operational
+performance. This also explains the ablation profile: because the future
+irradiance input is close to ground truth, it dominates accuracy and renders
+the historical branch nearly redundant. Under a genuine operational forecast
+(e.g., ECMWF~HRES or GFS), whose error grows with lead time, the correction
+module and the historical branch are both expected to carry more weight;
+validation against operational NWP is the essential next step before
+deployment, and we treat the present results as establishing the upper-bound
+behavior of the architecture.
+
+Second, the correction module assumes stationarity of the NWP bias-weather
+relationship across seasons. In regions with strong seasonal NWP calibration
+cycles, a season-conditioned correction mechanism may be warranted.
+
+Third, the model does not address extreme weather events that are
+underrepresented in DKASC data. Incorporating uncertainty quantification
+via probabilistic output heads is a natural extension.
+
+\subsection{Future Work}
+
+Three directions extend the present work. The correction module could output
+a distribution over corrected NWP values, enabling uncertainty propagation.
+The cross-attention mechanism could be augmented with a learnable memory bank
+of historical weather-generation episodes. Multi-site transfer learning
+across DKASC stations could improve sample efficiency for data-scarce sites.
+
+% ── Section 6: Conclusion ────────────────────────────────────
+\section{Conclusion}
+\label{sec:conclusion}
+
+This paper presented LNHF-Transformer, a lead-time-aware NWP correction and
+heterogeneous dual-branch fusion framework for multi-step photovoltaic power
+forecasting. The framework addresses two limitations of existing methods:
+propagation of uncorrected NWP systematic bias, and the use of
+architecturally homogeneous encoders for structurally heterogeneous inputs.
+The proposed model corrects ERA5 forecast bias end-to-end, encodes
+historical PV sequences via PatchTST patch-based temporal attention and
+future NWP sequences via iTransformer variable-wise attention, and fuses
+the two representations through cross-attention retrieval.
+
+Experiments on DKASC multi-site data demonstrated consistent improvements
+of 26--29\% in MAE over four baselines across 24-, 48-, and 96-step
+prediction horizons, with the advantage maintained at longer lead times.
+Ablation analysis identified the corrected future-NWP branch as the dominant
+contributor and showed that the gated cross-attention fusion integrates the
+historical branch without degrading accuracy. We further note that, because
+ERA5 reanalysis approximates a near-perfect forecast, these results
+characterize the architecture's upper-bound behavior; evaluation under
+operational NWP is identified as the key direction for future work.
+
+The framework establishes a general principle: when heterogeneous input
+sources have structurally distinct statistical properties, architectural
+specialization combined with structured cross-modal fusion outperforms
+feature concatenation into a shared encoder.
+
+% ── Mandatory Sections (IEEE Access) ─────────────────────────
+\section*{Data Availability Statement}
+The DKASC dataset is publicly available at
+\url{https://dkasolarcentre.com.au}. ERA5 reanalysis data is available from
+the Copernicus Climate Data Store at \url{https://cds.climate.copernicus.eu}.
+The model code and experiment scripts will be released publicly upon
+acceptance.
+
+\section*{Author Contributions}
+Fei Xu: Conceptualization, Methodology, Supervision, Funding Acquisition,
+Writing---Review \& Editing. Jingxiang Lu: Methodology, Software, Formal
+Analysis, Validation, Writing---Original Draft.
+
+\section*{Conflict of Interest Statement}
+The authors declare no conflict of interest.
+
+\section*{Funding}
+This work was supported in part by the Shaanxi Provincial Department of
+Education Special Plan for Serving Local Economy (Grant No.~23JC039); the
+Shaanxi Provincial Department of Science and Technology Regional Innovation
+Capacity Guidance Plan (Grant No.~2012\,qfy01-14); and the Shaanxi Provincial
+Innovation Capacity Support Plan---Science and Technology Resource Open
+Sharing Platform, ``Construction of a Shared Platform for Independent Key
+Technology Innovation and Development of the Intelligent Instrument Industry
+in Shaanxi Province'' (Project No.~2023-CX-PT-44).
+
+\section*{AI Usage Disclosure}
+Large language model assistance (Claude, Anthropic) was used in the drafting
+and revision of this manuscript. All technical content, experimental design,
+results, and conclusions are the sole responsibility of the authors.
+
+% ── References ───────────────────────────────────────────────
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

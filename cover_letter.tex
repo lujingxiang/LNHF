@@ -1,0 +1,87 @@
+% Cover letter for the LNHF-Transformer manuscript submission.
+% Self-contained; compile with: pdflatex cover_letter.tex
+% Change the journal name / editor / date fields as needed.
+\documentclass[11pt]{article}
+
+\usepackage[a4paper,margin=1in]{geometry}
+\usepackage{parskip}
+\usepackage{hyperref}
+\hypersetup{hidelinks}
+
+\newcommand{\journalname}{IEEE Access}
+\newcommand{\papertitle}{A Lead-Time-Aware NWP Correction and Heterogeneous
+Dual-Branch Fusion Transformer for Multi-Step Photovoltaic Power Forecasting}
+
+\begin{document}
+\pagestyle{empty}
+
+% ── Sender ───────────────────────────────────────────────────
+\noindent
+Jingxiang Lu (Corresponding Author)\\
+Xi'an Technological University\\
+Xi'an, China\\
+Email: 1156415861@qq.com\\[1em]
+
+\noindent\today\\[1em]
+
+% ── Recipient ────────────────────────────────────────────────
+\noindent
+To the Editor-in-Chief and Editorial Board,\\
+\journalname
+
+\bigskip
+\noindent Dear Editor,
+
+We are pleased to submit our manuscript entitled \textit{``\papertitle''} for
+consideration for publication in \journalname{} as an original research
+article.
+
+Multi-step photovoltaic (PV) power forecasting that relies on Numerical
+Weather Prediction (NWP) inputs faces two issues that remain inadequately
+addressed: (i)~the propagation of lead-time-dependent systematic NWP bias
+into the forecasting model, and (ii)~the use of architecturally homogeneous
+encoders for inputs---historical generation records and future NWP
+sequences---whose statistical structures are fundamentally different. Our work
+targets both issues within a single end-to-end framework.
+
+The manuscript makes the following contributions:
+\begin{itemize}
+  \item A lightweight, lead-time-aware NWP correction module that learns to
+  compensate ERA5 bias as a function of the raw forecast and recent
+  historical meteorological context, trained end-to-end without separate bias
+  supervision.
+  \item A heterogeneous dual-branch encoder that applies PatchTST patch-based
+  temporal attention to the historical branch and iTransformer variable-wise
+  attention to the corrected future-NWP branch, matching each encoder to the
+  dominant statistical structure of its input.
+  \item A gated cross-attention fusion layer in which future-weather
+  representations query the historical generation record, preserving the
+  dominant NWP signal while admitting complementary historical context.
+\end{itemize}
+
+On the public DKASC multi-site dataset with ERA5 inputs, the proposed model
+reduces MAE by 26--29\% relative to the strongest competitive baseline
+(iTransformer) consistently across the 24-, 48-, and 96-step horizons. A
+systematic ablation isolates the contribution of each component, and we
+provide a transparent discussion of the evaluation setting---including the
+fact that ERA5 reanalysis represents a near-ideal NWP scenario---together with
+operational-NWP validation as the clearly identified next step. We believe
+this combination of a deployable architecture and an honest, reproducible
+evaluation will be of interest to the readership of \journalname{}.
+
+We confirm that this manuscript is original, has not been published
+previously, and is not under consideration for publication elsewhere. All
+authors have read and approved the submitted version and agree to its
+submission. The authors declare no conflict of interest. The DKASC and ERA5
+data used are publicly available, and the model code and experiment scripts
+will be released upon acceptance to support reproducibility.
+
+Thank you for your time and consideration. We look forward to your response.
+
+\bigskip
+\noindent Sincerely,\\[1em]
+Jingxiang Lu, on behalf of all authors\\
+(Authors: Fei Xu, Jingxiang Lu)\\
+Xi'an Technological University, Xi'an, China
+
+\end{document}
