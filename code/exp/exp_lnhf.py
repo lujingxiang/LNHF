@@ -110,6 +110,8 @@ def main() -> None:
                     else "cpu")
     ap.add_argument("--smoke", action="store_true",
                     help="tiny/fast end-to-end validation run")
+    ap.add_argument("--nwp_noise", type=float, default=0.0,
+                    help="controlled NWP degradation level (0 = original ERA5)")
     args = ap.parse_args()
 
     if args.smoke:
@@ -120,11 +122,13 @@ def main() -> None:
     os.makedirs(RESULTS_DIR, exist_ok=True)
 
     dl = lambda flag, shuffle: DataLoader(  # noqa: E731
-        PVDualDataset(args.site, flag, args.seq_len, args.pred_len),
+        PVDualDataset(args.site, flag, args.seq_len, args.pred_len,
+                      nwp_noise=args.nwp_noise, noise_seed=args.seed),
         batch_size=args.batch_size, shuffle=shuffle, drop_last=flag == "train")
     train_loader = dl("train", True)
     val_loader = dl("val", False)
-    test_ds = PVDualDataset(args.site, "test", args.seq_len, args.pred_len)
+    test_ds = PVDualDataset(args.site, "test", args.seq_len, args.pred_len,
+                            nwp_noise=args.nwp_noise, noise_seed=args.seed)
     test_loader = DataLoader(test_ds, batch_size=args.batch_size)
 
     cfg = LNHFConfig(
@@ -163,7 +167,10 @@ def main() -> None:
     if best_state:
         model.load_state_dict(best_state)
     metrics, pred, true = evaluate(model, test_loader, args.device, test_ds)
+    degrade = args.nwp_noise > 0
     tag = f"{args.model}_{args.site}_H{args.pred_len}_s{args.seed}"
+    if degrade:
+        tag += f"_n{args.nwp_noise}"
     print(f"[exp] TEST {tag}: " +
           " ".join(f"{k}={v:.4f}" for k, v in metrics.items()))
 
@@ -171,19 +178,26 @@ def main() -> None:
         import csv
         # One self-contained file per run -> safe for parallel execution
         # (no concurrent appends to a shared csv). Aggregate later with
-        # scripts/aggregate.py.
-        runs_dir = os.path.join(RESULTS_DIR, "runs")
+        # scripts/aggregate.py. Degraded runs are isolated under
+        # results/runs_degrade and results/degrade so the main experiment's
+        # 126 run files / preds / ckpts are never touched.
+        runs_dir = os.path.join(RESULTS_DIR,
+                                "runs_degrade" if degrade else "runs")
         os.makedirs(runs_dir, exist_ok=True)
         with open(os.path.join(runs_dir, f"{tag}.csv"), "w", newline="") as f:
             w = csv.writer(f)
             w.writerow(["model", "site", "pred_len", "seed",
-                        "MAE", "RMSE", "MAPE"])
+                        "nwp_noise", "MAE", "RMSE", "MAPE"])
             w.writerow([args.model, args.site, args.pred_len, args.seed,
+                        args.nwp_noise,
                         metrics["MAE"], metrics["RMSE"], metrics["MAPE"]])
-        np.savez(os.path.join(RESULTS_DIR, f"pred_{tag}.npz"),
+        pred_dir = os.path.join(RESULTS_DIR, "degrade") if degrade else RESULTS_DIR
+        os.makedirs(pred_dir, exist_ok=True)
+        np.savez(os.path.join(pred_dir, f"pred_{tag}.npz"),
                  pred=pred, true=true)
-        torch.save(model.state_dict(),
-                   os.path.join(RESULTS_DIR, f"ckpt_{tag}.pt"))
+        if not degrade:   # ckpts only for the main experiment (save disk)
+            torch.save(model.state_dict(),
+                       os.path.join(RESULTS_DIR, f"ckpt_{tag}.pt"))
 
 
 if __name__ == "__main__":

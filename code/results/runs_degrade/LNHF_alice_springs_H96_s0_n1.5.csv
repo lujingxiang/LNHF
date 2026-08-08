@@ -1,0 +1,2 @@
+model,site,pred_len,seed,nwp_noise,MAE,RMSE,MAPE
+LNHF,alice_springs,96,0,1.5,0.18103621900081635,0.3930715322494507,31.160572052001953

@@ -1,0 +1,745 @@
+% !TEX program = xelatex
+% ============================================================================
+%  LNHF-Transformer —— 中文版（machine-assisted translation of LNHF_Transformer.tex）
+%  编译：必须用 XeLaTeX（中文支持）。流程：
+%      xelatex LNHF_Transformer_CN
+%      bibtex  LNHF_Transformer_CN
+%      xelatex LNHF_Transformer_CN
+%      xelatex LNHF_Transformer_CN
+%  字体：使用 fandol 字体集（随 TeX Live 发行，无需另装系统字体）。
+%  如本机装有 Windows/macOS 中文字体，可改用 [fontset=windows] 或 [fontset=macos]
+%  获得更佳观感（宋体/黑体）。
+% ============================================================================
+\documentclass[journal]{IEEEtran}
+
+% ── 中文支持（XeLaTeX + ctex；scheme=plain 保留 IEEEtran 版式）─────────────
+\usepackage[fontset=fandol,scheme=plain,UTF8]{ctex}
+
+% ── 其他宏包 ──────────────────────────────────────────────────
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{hyperref}
+\usepackage{cite}
+\usepackage{array}
+\usepackage{balance}
+
+% 中文行距略放宽，提升双栏可读性
+\linespread{1.08}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue,
+  citecolor=blue,
+  urlcolor=blue
+}
+
+% ── 正文 ──────────────────────────────────────────────────────
+\begin{document}
+
+\title{一种提前量感知的NWP校正与异构双分支融合Transformer\\
+用于多步光伏功率预测}
+
+\author{
+  \IEEEauthorblockN{徐飞，卢京翔}\\
+  \IEEEauthorblockA{西安工业大学\\
+  中国 西安\\
+  29112462@qq.com, 1156415861@qq.com\\
+  （通信作者：卢京翔）}
+}
+
+\maketitle
+
+% ── 摘要 ──────────────────────────────────────────────────────
+\begin{abstract}
+基于数值天气预报（Numerical Weather Prediction, NWP）输入的多步光伏（PV）功率
+预测提出了两个架构层面的问题：如何防止随提前量变化的NWP系统性偏差传播进入深度
+学习模型，以及单一同构编码器能否服务于统计特性本质异构的输入。本文在统一的端到端
+框架内提出一种提前量感知NWP校正与异构双分支融合Transformer（LNHF-Transformer）。
+轻量级MLP校正模块以原始NWP输入和近期历史气象记录为条件，学习补偿ERA5预报的系统性
+偏差。异构双分支编码器分别采用PatchTST的分块时序注意力处理历史光伏及气象序列，以及
+iTransformer的倒置变量注意力处理校正后的NWP多变量预报，两个分支在架构上与各自输入
+的主导统计特性相匹配。门控跨注意力融合层以未来气象表示作为查询，从历史发电记录中
+检索相似模式，构建"未来天气驱动历史经验选择"的显式预测路径。鉴于ERA5再分析接近
+完美预报，本文将精度结果定位为架构上界，并辅以一项受控NWP降质研究予以补充。在DKASC
+多站数据集结合ERA5 NWP输入的实验表明，所提模型在24、48、96步预测时域上相较最强基线
+（iTransformer）将MAE降低12\%--29\%。消融实验表明校正后的未来NWP分支是精度的主要
+来源，校正模块在最长时域贡献达15\%；降质研究进一步表明，随着NWP误差向业务水平增大，
+历史分支与门控跨注意力恢复出递增的增益——从而将二者在再分析下接近零的贡献重新诠释为
+上界端点，而非冗余。
+\end{abstract}
+
+\begin{IEEEkeywords}
+光伏功率预测，数值天气预报，Transformer，PatchTST，iTransformer，
+跨注意力机制，多步预测，ERA5。
+\end{IEEEkeywords}
+
+% ── 第1节：引言 ───────────────────────────────────────────────
+\section{引言}
+
+光伏发电已成为增长最快的并网电力来源之一，截至2024年全球装机容量已超过
+1.6~TW~\cite{iea2024}。随着光伏渗透率的提高，准确的多步功率预测对机组组合、备用
+调度和实时电网平衡而言变得至关重要~\cite{hong2016probabilistic}。与单步或小时内
+预测不同，扩展到24--96小时的多步时域需要可靠的未来气象信息——这一需求不可避免地
+将数值天气预报（NWP）输出作为主要输入来源。
+
+然而，NWP预报携带着随提前量累积的系统性偏差。ERA5及同类业务NWP产品在太阳辐照度和
+云量预报中表现出结构性误差，这些误差并非随机，而是与季节、时段和地理环境
+相关~\cite{yang2022nwp}。当NWP输出未经校正直接用作模型输入时，这些偏差会传播
+至整个预测网络，并在预测功率中表现为持续的方向性误差，尤其是在较长时域。尽管
+如此，大多数基于深度学习的光伏预测方法仍将NWP输入视为准确的观测，未提供任何偏差
+缓解机制~\cite{dtcformer2024,enhanced_itrans2024}。
+
+另一个并行的局限在于现有方法如何组合来自异构来源的信息——历史功率测量与未来NWP
+预报。主流策略是特征拼接：将历史与未来序列沿通道维度堆叠，送入单一的共享
+编码器~\cite{solar_cnn_lstm,pvclient2024}。尽管两类输入的统计特性根本不同，这种
+架构却未对它们作任何区分：历史序列受时间周期性（日辐照循环、季节趋势）支配，而
+多变量NWP输入受变量间相关性（辐照、温度、云量的联合动态）支配。共享编码器无法同时
+为两种特性专门化。
+
+本文通过一个统一框架，针对上述两个局限提出四项贡献：
+\begin{enumerate}
+  \item 提出一个\textbf{提前量感知NWP校正模块}，以原始NWP输入和近期历史气象记录
+  为条件，学习预测并补偿ERA5预报的系统性偏差，并与预测目标端到端联合训练。
+
+  \item 设计一个\textbf{异构双分支编码器}：PatchTST分支~\cite{patchtst2023}通过
+  分块时序注意力处理历史序列以保留日内周期性，而iTransformer分支~\cite{itransformer2024}
+  通过倒置的变量维注意力处理校正后的NWP预报以建模跨气象变量依赖。两个分支在架构上
+  与各自输入的独特统计结构相专门化。
+
+  \item 引入一种\textbf{门控跨注意力融合机制}：未来气象表示作为查询，通过一个可学习
+  的残差门控从历史发电记录中检索相关模式，构建"未来天气驱动历史经验选择"的显式预测
+  路径，仅在历史信息能改进"仅未来"解时才予以引入。
+
+  \item 提供一项\textbf{系统性的上界分析}。鉴于ERA5再分析接近完美预报，所报告的精度
+  刻画了该架构的性能上界；通过一项受控NWP降质研究，我们表明随着输入质量向业务NWP
+  退化，校正模块与历史分支的贡献递增，因此它们在再分析下较小的贡献是上界端点而非冗余。
+\end{enumerate}
+
+在DKASC多站数据上结合ERA5 NWP输入的实验表明，所提模型在24、48、96步预测时域上优于
+四个有竞争力的基线，相较最强基线在Alice Springs上将MAE降低26\%--29\%、在Yulara上
+降低12\%--23\%，且优势随时域延长得以保持。
+
+本文其余部分组织如下。第~\ref{sec:related}~节回顾相关工作；第~\ref{sec:method}~节
+介绍所提方法；第~\ref{sec:experiments}~节描述实验设置与结果；第~\ref{sec:discussion}~节
+讨论发现与局限；第~\ref{sec:conclusion}~节总结全文。
+
+% ── 第2节：相关工作 ───────────────────────────────────────────
+\section{相关工作}
+\label{sec:related}
+
+\subsection{光伏功率预测的深度学习方法}
+
+早期的光伏预测深度学习方法采用卷积神经网络（CNN）进行局部特征
+提取~\cite{lecun1998cnn}，以及长短期记忆网络（LSTM）进行序列依赖
+建模~\cite{hochreiter1997lstm}。结合CNN与LSTM层的混合架构随后通过利用CNN进行局部
+时序特征提取、LSTM进行序列建模，优于单一架构的基线~\cite{solar_cnn_lstm}。这类方法
+虽然有效，但其串行堆叠并不能保证功能互补：CNN与LSTM层常处理重叠的时间尺度，导致
+表示冗余而非真正的专门化。
+
+基于Transformer的模型已成为光伏预测的主流架构。时序融合Transformer
+（TFT）~\cite{lim2021tft}集成了门控机制与多时域注意力，并已应用于结合NWP输入的
+光伏预测~\cite{tft_pv2023}。Autoformer~\cite{wu2021autoformer}与
+FEDformer~\cite{zhou2022fedformer}引入基于分解的注意力以处理光伏序列的非平稳性。
+DTCFormer~\cite{dtcformer2024}将膨胀时序卷积与Autoformer的分解相结合用于短期光伏
+预测。尽管架构多样，这些方法存在一个共同局限：它们未显式处理NWP输入质量，且其对
+历史与NWP数据的融合依赖拼接而非功能差异化的编码。
+
+\subsection{面向时间序列预测的Transformer变体}
+
+Informer~\cite{zhou2021informer}引入稀疏自注意力，以降低标准注意力在长序列输入上的
+二次复杂度。PatchTST~\cite{patchtst2023}证明，将时间序列表示为分块（patch）token的
+序列，能通过保留局部语义结构并缩短序列长度，显著提升长期预测精度。分块表示对光伏
+功率这类周期信号尤为有效，其日内模式以小时为粒度反复出现。
+
+iTransformer~\cite{itransformer2024}提出一种结构性倒置：不在时间步之间施加自注意力，
+而是在变量之间施加自注意力，将每个变量的完整时间序列视为单个token。该形式显式建模
+多变量相关性，在变量间依赖性强的数据集上表现优异——这正是NWP输入所具备的特性。
+
+DLinear~\cite{zeng2023dlinear}表明，简单的线性分解在标准基准上即可匹配甚至超越复杂
+的Transformer架构，凸显了将架构复杂度建立在问题特定动机之上的重要性。
+
+\subsection{基于NWP的预测与误差校正}
+
+自早期统计模型起，NWP预报便被用作光伏预测中的外生输入~\cite{abuella2017era5}。深度
+学习的集成遵循两种策略：直接输入拼接~\cite{lim2021tft,pvclient2024}，以及后处理——
+由一个独立模型在NWP输出进入预测流程前对其进行校正~\cite{yang2022nwp}。后处理方法已
+证明ERA5的系统性误差是可学习的，但这些方法以独立目标训练，使校正无法适应下游预测
+任务。所提校正模块将校正嵌入端到端训练目标，使偏差缩减能够朝向与预测相关的误差进行
+专门化。
+
+\subsection{研究空白}
+
+上述综述揭示了一个结构性空白：尚无现有方法能同时处理NWP输入偏差校正、功能差异化的
+异构编码、以及结构化的跨模态融合。所提框架通过第~\ref{sec:method}~节描述的三模块
+架构填补这一空白。
+
+% ── 第3节：方法 ───────────────────────────────────────────────
+\section{方法}
+\label{sec:method}
+
+\subsection{问题定义}
+
+记 $\mathbf{X}^{\text{hist}} \in \mathbb{R}^{L \times (C+1)}$ 为长度为 $L$ 的历史
+输入序列，包含一个光伏功率通道与 $C$ 个同址气象测量。记
+$\mathbf{X}^{\text{NWP}} \in \mathbb{R}^{H \times M}$ 为预测时域 $H$ 上的原始NWP
+预报序列，其中 $M$ 为ERA5预报变量数。多步预测目标为：
+
+\begin{equation}
+  \hat{\mathbf{Y}}_{t+1:t+H} = \mathcal{F}\!\left(
+    \mathbf{X}^{\text{hist}}_{t-L+1:t},\
+    \tilde{\mathbf{X}}^{\text{NWP}}_{t+1:t+H}
+  \right)
+  \label{eq:objective}
+\end{equation}
+
+其中 $\hat{\mathbf{Y}} \in \mathbb{R}^{H}$ 为预测功率序列，
+$\tilde{\mathbf{X}}^{\text{NWP}}$ 为校正后的NWP序列（第~\ref{sec:correction}~节）。
+原始NWP携带随提前量变化的系统性偏差
+$\boldsymbol{\delta} \in \mathbb{R}^{H \times M}$，满足
+$\mathbf{X}^{\text{NWP}} = \mathbf{X}^{\text{true}} + \boldsymbol{\delta}$，
+其中 $\mathbf{X}^{\text{true}}$ 为不可观测的真实未来气象状态。
+$\boldsymbol{\delta}$ 的幅度随提前量 $h \in \{1,\ldots,H\}$ 增大，这促使引入显式的
+校正步骤。
+
+\subsection{总体框架}
+
+图~\ref{fig:framework}~展示了所提LNHF-Transformer，包含三个功能模块：
+(i)~提前量感知NWP校正模块；(ii)~异构双分支编码器（PatchTST历史分支 + iTransformer
+未来分支）；(iii)~门控跨注意力融合层，其后接一个MLP预测头。
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.92\textwidth]{figures/fig_framework.png}
+  \caption{LNHF-Transformer总体架构。未来NWP输入经偏差校正（以历史气象上下文为
+  条件）后由iTransformer未来分支编码；历史序列由PatchTST分支编码；门控跨注意力层以
+  未来表示作为查询从历史表示中检索，MLP头产生 $H$ 步预测。}
+  \label{fig:framework}
+\end{figure*}
+
+两个分支被刻意设计为异构：历史分支沿时间轴施加分块自注意力以保留日内周期性，而
+未来分支沿变量轴施加倒置自注意力以建模跨气象变量依赖。这种功能分离反映了两类输入
+不同的主导统计特性，区别于以往无视输入特性、堆叠相同Transformer块的混合
+模型~\cite{solar_cnn_lstm,dtcformer2024}。
+
+\subsection{提前量感知的NWP校正模块}
+\label{sec:correction}
+
+记 $\mathbf{X}^{\text{hist,wx}} \in \mathbb{R}^{L \times M}$ 为历史序列中 $M$ 通道
+的气象子集。校正模块 $\mathcal{G}_{\theta}$ 产生：
+
+\begin{equation}
+  \tilde{\mathbf{X}}^{\text{NWP}} = \mathbf{X}^{\text{NWP}} +
+  \mathcal{G}_{\theta}\!\left(\mathbf{X}^{\text{NWP}},\
+  \mathbf{X}^{\text{hist,wx}}\right)
+  \label{eq:correction}
+\end{equation}
+
+其中 $\mathcal{G}_{\theta}: \mathbb{R}^{H \times M} \times
+\mathbb{R}^{L \times M} \rightarrow \mathbb{R}^{H \times M}$ 输出一个以提前量为
+索引的偏差校正张量。历史气象上下文首先被投影到时域长度 $H$：
+
+\begin{equation}
+  \mathbf{z}_{\text{corr}} = \text{Linear}_{L \to H}\!\left(
+    \mathbf{X}^{\text{hist,wx}}\right) \in \mathbb{R}^{H \times M}
+\end{equation}
+
+随后计算校正量：
+
+\begin{equation}
+  \mathcal{G}_{\theta}(\cdot) = \mathbf{W}_{2}\,\sigma\!\left(
+    \mathbf{W}_{1}\left[\mathbf{X}^{\text{NWP}} \|
+    \mathbf{z}_{\text{corr}}\right] + \mathbf{b}_{1}
+  \right) + \mathbf{b}_{2}
+  \label{eq:mlp_correction}
+\end{equation}
+
+其中 $[\cdot \| \cdot]$ 表示沿通道拼接，$\sigma$ 为GELU激活，
+$\mathbf{W}_{1} \in \mathbb{R}^{d_{\text{corr}} \times 2M}$，
+$\mathbf{W}_{2} \in \mathbb{R}^{M \times d_{\text{corr}}}$，$d_{\text{corr}}$ 为
+瓶颈维度。该模块与预测目标端到端训练，无需对NWP误差进行单独监督。
+
+\subsection{历史分支：PatchTST编码器}
+
+历史分支通过PatchTST编码器~\cite{patchtst2023}处理
+$\mathbf{X}^{\text{hist}} \in \mathbb{R}^{L \times (C+1)}$。每个通道被划分为长度为
+$P$ 的非重叠分块，产生 $N_p = \lfloor L/P \rfloor$ 个token。每个分块
+$\mathbf{p}_{i} \in \mathbb{R}^{P}$ 被投影到维度 $d$：
+
+\begin{equation}
+  \mathbf{e}_{i} = \mathbf{W}_{\text{patch}}\,\mathbf{p}_{i} +
+  \mathbf{b}_{\text{patch}}, \quad
+  \mathbf{W}_{\text{patch}} \in \mathbb{R}^{d \times P}
+\end{equation}
+
+加入可学习的位置嵌入后，施加多头自注意力（MHSA）：
+
+\begin{equation}
+  \mathbf{H}^{\text{hist}} = \text{MHSA}\!\left(
+    \mathbf{E}_{\text{patch}} + \mathbf{E}_{\text{pos}}
+  \right) \in \mathbb{R}^{N_p \times d}
+\end{equation}
+
+分块注意力在与光伏发电自然时间结构相一致的粒度上捕捉日内周期模式，同时将序列长度从
+$L$ 降至 $N_p$，从而把注意力复杂度从 $O(L^2)$ 降至 $O(N_p^2)$。
+
+\subsection{未来分支：iTransformer编码器}
+
+未来分支通过iTransformer编码器~\cite{itransformer2024}处理校正后的NWP序列
+$\tilde{\mathbf{X}}^{\text{NWP}} \in \mathbb{R}^{H \times M}$。输入被转置，使每个
+变量成为一个token：
+
+\begin{equation}
+  \tilde{\mathbf{X}}^{\text{NWP}} \xrightarrow{\text{transpose}}
+  \mathbf{V}^{\text{var}} \in \mathbb{R}^{M \times H}
+\end{equation}
+
+每个变量token $\mathbf{v}_{m} \in \mathbb{R}^{H}$ 被投影到维度 $d$：
+
+\begin{equation}
+  \mathbf{u}_{m} = \mathbf{W}_{\text{var}}\,\mathbf{v}_{m} +
+  \mathbf{b}_{\text{var}}, \quad
+  \mathbf{W}_{\text{var}} \in \mathbb{R}^{d \times H}
+\end{equation}
+
+在 $M$ 个变量token之间施加自注意力：
+
+\begin{equation}
+  \mathbf{H}^{\text{fut}} = \text{MHSA}\!\left(\mathbf{U}^{\text{var}}\right)
+  \in \mathbb{R}^{M \times d}
+\end{equation}
+
+变量维注意力显式建模气象变量之间的物理协同变化（例如云量与辐照度的反相关），而
+逐时间步的注意力会掩盖这种关系。
+
+\subsection{跨注意力融合}
+
+跨注意力层实现核心的检索范式：未来气象状态查询历史发电模式。设
+$\mathbf{H}^{\text{fut}} \in \mathbb{R}^{M \times d}$ 与
+$\mathbf{H}^{\text{hist}} \in \mathbb{R}^{N_p \times d}$。三个投影矩阵定义查询、
+键、值空间：
+
+\begin{equation}
+  \mathbf{Q} = \mathbf{H}^{\text{fut}}\mathbf{W}^{Q}, \quad
+  \mathbf{K} = \mathbf{H}^{\text{hist}}\mathbf{W}^{K}, \quad
+  \mathbf{V} = \mathbf{H}^{\text{hist}}\mathbf{W}^{V}
+\end{equation}
+
+其中 $\mathbf{W}^{Q}, \mathbf{W}^{K}, \mathbf{W}^{V} \in
+\mathbb{R}^{d \times d_k}$。跨注意力输出为：
+
+\begin{equation}
+  \mathbf{Z} = \text{softmax}\!\left(
+    \frac{\mathbf{Q}\mathbf{K}^{\top}}{\sqrt{d_k}}
+  \right)\mathbf{V} \in \mathbb{R}^{M \times d}
+  \label{eq:crossattn}
+\end{equation}
+
+该层为多头（$h$ 个头，每头 $d_k = d/h$），各头输出拼接后恢复到维度 $d$。融合表示
+并非替换未来表示，而是通过一个可学习的标量残差门控 $g$ 将历史检索结果\emph{加到}
+$\mathbf{H}^{\text{fut}}$ 上：
+
+\begin{equation}
+  \mathbf{H}^{\text{fuse}} = \mathbf{H}^{\text{fut}} + g\,\mathbf{Z},
+  \qquad g \in \mathbb{R}, \quad g^{(0)} = 0
+  \label{eq:gate}
+\end{equation}
+
+将 $g$ 初始化为 0 使训练从"仅未来"解（强NWP驱动的误差下界）开始，因此门控仅在历史
+上下文能降低误差、而非稀释主导NWP信号之处才予以引入。这一可学习残差门控即本文全文
+所称的\emph{门控}跨注意力。$\mathbf{Q}$ 中的每个未来变量token对 $\mathbf{K}$ 中所有
+历史分块token施加注意力，检索与预报天气状况最相似的历史发电模式。较高的注意力权重
+指示气象条件与预报未来状态相近的历史时段，使模型得以借鉴相应的历史发电行为。该机制
+在结构上类比于检索增强生成中的检索~\cite{rag2020}，并针对连续时间表示作了适配。
+
+\subsection{预测头与训练目标}
+
+门控融合表示 $\mathbf{H}^{\text{fuse}} \in \mathbb{R}^{M \times d}$ 被展平并解码：
+
+\begin{equation}
+  \hat{\mathbf{Y}} = \mathbf{W}_{2}^{\text{head}}\,\text{GELU}\!\left(
+    \mathbf{W}_{1}^{\text{head}}\,\text{Flatten}(\mathbf{H}^{\text{fuse}}) +
+    \mathbf{b}_{1}^{\text{head}}
+  \right) + \mathbf{b}_{2}^{\text{head}} \in \mathbb{R}^{H}
+\end{equation}
+
+复合训练损失平衡MSE的敏感性与MAE的鲁棒性：
+
+\begin{equation}
+  \mathcal{L} = \alpha \cdot \text{MSE}(\hat{\mathbf{Y}}, \mathbf{Y}) +
+  (1-\alpha) \cdot \text{MAE}(\hat{\mathbf{Y}}, \mathbf{Y}), \quad
+  \alpha = 0.6
+  \label{eq:loss}
+\end{equation}
+
+% ── 第4节：实验 ───────────────────────────────────────────────
+\section{实验}
+\label{sec:experiments}
+
+\subsection{数据集描述}
+
+\textbf{光伏测量。} 我们使用沙漠知识澳大利亚太阳能中心（DKASC）~\cite{dkasc}的数据，
+这是一个公开的多站光伏发电数据集，以5分钟间隔记录。选取两个地理上不同的站点：
+Alice Springs（干旱）与Yulara（半干旱），覆盖不同的沙漠气候区。（DKASC的
+Tennant Creek站仅记录气象与太阳资源变量而无光伏发电，因此不适合作为预测目标。）
+采用2018--2022年的数据，并剔除带传感器故障标记的记录。
+
+\textbf{NWP数据。} ERA5再分析数据取自哥白尼气候数据存储~\cite{hersbach2020era5}，
+时间分辨率为逐小时，空间分辨率为 0.25$^\circ$。每站提取七个变量：地表向下短波辐射
+（SSRD）、2~m气温（T2M）、2~m露点温度（D2M）、总云量（TCC）、10~m的U/V风分量，
+以及地表气压（SP）。
+
+\textbf{预处理。} 两个数据集均重采样到1小时分辨率。缺失值（占记录的 $<$0.3\%）通过
+线性插值填补。所有通道使用训练集统计量归一化为零均值、单位方差。数据集按时间顺序
+划分：70\%训练、10\%验证、20\%测试。
+
+\subsection{实验设置}
+
+评估三个预测时域：$H \in \{24, 48, 96\}$ 步（提前1天、2天、4天）。历史上下文窗口为
+$L = 168$ 步（一周）。分块长度 $P = 24$（一天），产生 $N_p = 7$ 个分块token。模型
+维度全程取 $d = 128$；校正瓶颈 $d_{\text{corr}} = 64$。
+
+所有模型使用Adam优化器（$\beta_1=0.9$，$\beta_2=0.999$）训练，学习率 $10^{-4}$
+配合余弦退火，批大小32，早停（在验证MAE上patience为10）。实验在一块NVIDIA
+GeForce RTX~3090 24~GB GPU上运行。每个实验以不同随机种子重复三次，报告均值
+$\pm$ 标准差。
+
+评估指标：
+\begin{align}
+  \text{MAE} &= \frac{1}{H}\sum_{h=1}^{H}|\hat{y}_h - y_h| \\
+  \text{RMSE} &= \sqrt{\frac{1}{H}\sum_{h=1}^{H}(\hat{y}_h - y_h)^2} \\
+  \text{MAPE} &= \frac{100\%}{H}\sum_{h=1}^{H}
+    \left|\frac{\hat{y}_h - y_h}{y_h + \epsilon}\right|, \quad \epsilon = 0.1
+\end{align}
+
+\subsection{基线方法}
+
+评估四个有代表性的基线，每个均以相同的未来NWP作为已知协变量（拼接到历史窗口）以
+保证公平：
+\begin{itemize}
+  \item \textbf{DLinear}~\cite{zeng2023dlinear}：线性分解模型；用于验证超出线性趋势
+  的增益。
+  \item \textbf{Autoformer}~\cite{wu2021autoformer}：带季节-趋势分解的自相关
+  Transformer。
+  \item \textbf{PatchTST}~\cite{patchtst2023}：单分支、基于分块的Transformer；代表
+  孤立的历史分支。
+  \item \textbf{iTransformer}~\cite{itransformer2024}：单分支倒置Transformer；代表
+  孤立的未来分支。
+\end{itemize}
+
+\subsection{主要结果}
+
+表~\ref{tab:main}~报告了两个站点上跨三个预测时域的MAE、RMSE与MAPE。由于Yulara阵列
+额定容量约为Alice Springs的18倍，跨站的绝对误差不可比；有意义的比较是相对模型排序，
+而该排序在两站上完全一致。
+
+\begin{table*}[ht]
+\centering
+\caption{两个DKASC站点（Alice Springs，干旱；Yulara，半干旱）上多步光伏功率预测
+性能比较。加粗表示最优；下划线表示次优。数值为三个随机种子的均值。MAE/RMSE单位为kW。
+Yulara的MAPE因夜间近零分母而虚高，仅供完整性参考。$^{\dagger}$}
+\label{tab:main}
+\begin{tabular}{l ccc ccc ccc}
+\toprule
+\multirow{2}{*}{方法} &
+\multicolumn{3}{c}{$H=24$} &
+\multicolumn{3}{c}{$H=48$} &
+\multicolumn{3}{c}{$H=96$} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}
+& MAE & RMSE & MAPE(\%) & MAE & RMSE & MAPE(\%) & MAE & RMSE & MAPE(\%) \\
+\midrule
+\multicolumn{10}{l}{\textit{Alice Springs（干旱）}} \\
+DLinear      & 0.251 & 0.565 & 41.5 & 0.275 & 0.605 & 47.7 & 0.305 & 0.651 & 57.0 \\
+PatchTST     & 0.288 & 0.530 & 78.5 & 0.309 & 0.569 & 82.2 & 0.339 & 0.612 & 91.1 \\
+Autoformer   & 0.405 & 0.717 & 120.2 & 0.482 & 0.833 & 153.7 & 0.506 & 0.884 & 186.2 \\
+iTransformer & \underline{0.205} & \underline{0.435} & \underline{40.8} & \underline{0.205} & \underline{0.418} & \underline{40.2} & \underline{0.213} & \underline{0.426} & \underline{43.4} \\
+\textbf{LNHF（本文）} &
+\textbf{0.145} & \textbf{0.332} & \textbf{23.4} &
+\textbf{0.152} & \textbf{0.338} & \textbf{25.5} &
+\textbf{0.156} & \textbf{0.338} & \textbf{27.0} \\
+\midrule
+\multicolumn{10}{l}{\textit{Yulara（半干旱）}} \\
+DLinear      & 5.71 & 12.32 & 841 & 6.56 & 13.73 & 1064 & 7.61 & 15.48 & 1345 \\
+PatchTST     & 6.20 & 11.56 & 1256 & 7.00 & 13.00 & 1485 & 8.09 & 14.86 & 1832 \\
+Autoformer   & 8.69 & 14.89 & 2281 & 10.42 & 17.54 & 2698 & 11.37 & 18.70 & 3255 \\
+iTransformer & \underline{4.89} & \underline{10.36} & \underline{881} & \underline{4.87} & \underline{10.26} & \underline{911} & \underline{5.30} & \underline{11.17} & \underline{1010} \\
+\textbf{LNHF（本文）} &
+\textbf{3.78} & \textbf{9.26} & \textbf{666} &
+\textbf{4.11} & \textbf{10.11} & \textbf{715} &
+\textbf{4.66} & \textbf{11.14} & \textbf{822} \\
+\bottomrule
+\end{tabular}
+
+\vspace{2pt}
+{\footnotesize $^{\dagger}$ Yulara阵列额定容量约为Alice Springs的18倍，故MAE/RMSE
+的绝对值不可跨站比较；有意义的比较是相对模型排序。}
+\end{table*}
+
+所提模型在两个站点上的所有指标与时域上均取得最低误差。相较最强基线iTransformer，
+LNHF在Alice Springs上将MAE降低26\%--29\%、在Yulara上降低12\%--23\%，且优势随时域
+延长至96步而保持、而非削弱。iTransformer——一种与本文未来分支类似、在NWP变量间施加
+注意力的倒置Transformer——在两站上均为最接近的竞争者，凸显在这种NWP丰富的设定下，
+校正后的未来NWP信号是精度的主要驱动力。纯逐时间步的基线（DLinear、PatchTST）与基于
+分解的Autoformer差距更大，其中Autoformer的自相关先验与光伏功率由辐照驱动的日变结构
+匹配不佳。
+
+\subsection{消融实验}
+
+表~\ref{tab:ablation}~报告了四个消融变体在全部三个时域上的结果；跨时域——而非在单一
+时域——解读消融至关重要，因为每个模块的贡献都强烈依赖于提前量。
+
+\begin{table*}[ht]
+\centering
+\caption{Alice Springs上跨全部时域的消融实验（三种子均值）。各模块贡献强烈依赖
+提前量：校正模块在 $H=96$ 时最有价值，而历史分支/门控融合在接近完美的ERA5上界下
+近乎冗余，但在更长时域及降质NWP下恢复价值（第~\ref{sec:degrade}~节）。}
+\label{tab:ablation}
+\begin{tabular}{l ccc ccc ccc}
+\toprule
+\multirow{2}{*}{变体} &
+\multicolumn{3}{c}{$H=24$} &
+\multicolumn{3}{c}{$H=48$} &
+\multicolumn{3}{c}{$H=96$} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}
+& MAE & RMSE & MAPE(\%) & MAE & RMSE & MAPE(\%) & MAE & RMSE & MAPE(\%) \\
+\midrule
+去NWP校正     & 0.153 & 0.371 & 21.2 & 0.153 & 0.340 & 27.4 & 0.180 & 0.405 & 30.1 \\
+去历史分支    & 0.148 & 0.338 & 24.5 & 0.152 & 0.339 & 26.2 & 0.155 & 0.338 & 27.6 \\
+去未来分支    & 0.244 & 0.535 & 53.6 & 0.263 & 0.588 & 56.6 & 0.288 & 0.653 & 61.2 \\
+拼接融合      & 0.153 & 0.343 & 24.4 & 0.160 & 0.357 & 26.1 & 0.167 & 0.358 & 30.7 \\
+\midrule
+\textbf{完整模型} & 0.145 & 0.332 & 23.4 & 0.152 & 0.338 & 25.5 & 0.156 & 0.338 & 27.0 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\textbf{去未来分支}将模型退化为历史分支加MLP头，在每个时域都是破坏性最强的变体
+（$H=24/48/96$ 时MAE分别增加 $+68.5\%/+73.5\%/+84.3\%$）。这证实在这种NWP丰富的
+设定下，校正后的未来NWP信号承载了绝大部分预测信息。
+
+\textbf{去NWP校正}将原始ERA5直接送入未来分支。其影响在 $H=48$ 时较小（$+1.2\%$），
+但在 $H=96$ 时增长至 \textbf{$+15.1\%$}（$H=24$ 时为 $+5.8\%$）：校正模块在最长
+时域最为重要，此时随提前量累积的偏差最大——这与其提前量感知的设计直接吻合。常被
+引用的"约1\%"贡献只是 $H=48$ 的单点值，低估了该模块的作用。
+
+\textbf{拼接融合}以拼接替代门控跨注意力，在各时域上代价为5\%--7\%，表明通过可学习
+残差门控（式~\ref{eq:gate}）的查询驱动检索比朴素的特征融合更有效。
+
+\textbf{去历史分支}在ERA5上几乎不改变精度（$H\geq48$ 时与完整模型相差 $\pm0.7\%$
+以内）：当可获得接近完美的未来NWP预报时，每周发电记录基本冗余，初始化为零的门控
+学会将其降权，而非让其稀释主导的NWP信号。我们强调这是接近完美的ERA5\emph{输入}的
+属性，而非架构的属性：第~\ref{sec:degrade}~节表明，随着NWP输入向业务质量退化，历史
+分支的贡献单调上升。因此我们将接近零的历史贡献解读为一条曲线的上界端点，而非失效
+的组件。
+
+\subsection{对NWP降质的鲁棒性}
+\label{sec:degrade}
+
+上述消融在ERA5再分析上测得，而ERA5同化了目标时段的观测，因此远比任何业务预报准确。
+为探究在真实预报误差下的行为，我们进行一项受控降质研究：在归一化NWP空间（每通道
+$\sigma = 1$）中，向未来窗口注入随提前量增长的系统性偏差加高斯噪声。对于步
+$t \in \{0,\dots,H-1\}$、通道 $c$ 与降质档位 $\lambda$，
+
+\begin{equation}
+  \tilde{x}^{\text{nwp}}_{t,c} = x^{\text{nwp}}_{t,c}
+    + \underbrace{\lambda\,\tfrac{t+1}{H}}_{g(t)}\,(b_c + \varepsilon),
+  \quad \varepsilon \sim \mathcal{N}(0,1)
+  \label{eq:degrade}
+\end{equation}
+
+其中斜坡 $g(t)$ 使注入误差随提前量增长。该扰动同样施加于训练、验证、测试三个划分
+（模拟部署时仅能获得业务质量的NWP），因此每个模型在每个档位都从头重训。我们在
+Alice Springs、$H=96$ 上扫 $\lambda \in \{0, 0.5, 1, 1.5, 2, 3\}$，每种配置重复
+三个种子。
+
+图~\ref{fig:degrade}~给出结果。随 $\lambda$ 增大，完整模型MAE平滑劣化
+（$0.156 \to 0.197$~kW，$+26\%$），且——关键地——历史分支的贡献从 $\lambda = 0$ 时的
+$-0.7\%$（此时移除它无害）单调上升至 $\lambda = 3$ 时的 $+2.7\%$。因此在ERA5上观测到
+的接近零的历史贡献，是 $\lambda = 0$ 处一条曲线的端点，而非该分支失效的证据：随着NWP
+输入向业务质量退化，模型越来越多地回退到"该电站在近期相似条件下实际发了多少电"——
+这正是门控跨注意力所提供的检索路径。这支持向真实业务NWP的外推：在真实业务NWP下，
+异构双分支设计有望带来比再分析下更大的增益。
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fig_degrade.png}
+  \caption{Alice Springs、$H=96$ 上的受控NWP降质。(a)~完整模型与去历史分支模型的
+  测试MAE随降质档位 $\lambda$ 的变化。(b)~历史分支贡献（移除该分支时的MAE增量）随
+  $\lambda$ 的变化，从ERA5上界处的 $-0.7\%$ 单调上升至NWP退化时的 $+2.7\%$。}
+  \label{fig:degrade}
+\end{figure}
+
+\subsection{可视化}
+
+图~\ref{fig:correction}~绘制了校正前后96步窗口内ERA5辐照度与DKASC测量的对比。校正
+模块将原始ERA5辐照度推向实测廓线。
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fig_correction.png}
+  \caption{NWP校正效果：96步时域上原始ERA5辐照度、模块校正后的辐照度，以及同址的
+  DKASC测量（归一化单位）。}
+  \label{fig:correction}
+\end{figure}
+
+图~\ref{fig:prediction}~将一个代表性四天窗口的预测功率曲线与真实值对比。所提模型比
+最强基线更紧密地跟踪爬升与下降事件。
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fig_prediction.png}
+  \caption{Alice Springs上的四天（$H=96$）预测：LNHF-Transformer与iTransformer基线
+  对真实光伏功率的对比。}
+  \label{fig:prediction}
+\end{figure}
+
+图~\ref{fig:attention}~可视化跨注意力权重矩阵，以未来NWP变量为查询、历史分块token为
+键，揭示每个未来变量检索了哪些历史模式。
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fig_attention.png}
+  \caption{门控跨注意力权重：行为未来NWP变量查询，列为历史分块token（七天内的
+  功率/GHI/温度）。}
+  \label{fig:attention}
+\end{figure}
+
+图~\ref{fig:results_bar}~汇总跨模型与时域的MAE。
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fig_results_bar.png}
+  \caption{Alice Springs上按模型与时域的测试MAE。LNHF-Transformer在每个时域均取得
+  最低误差。}
+  \label{fig:results_bar}
+\end{figure}
+
+图~\ref{fig:leadtime}~按预测提前步分解误差。在两个站点上，LNHF-Transformer不仅在
+每一步都取得最低MAE，更关键的是误差增长最平缓：基线的误差随提前量稳步攀升（逐时间步
+的PatchTST与DLinear还表现出明显的日周期阶梯），而LNHF几乎保持平坦，因此其相对最强
+基线的优势在更长时域上扩大、而非削弱。
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fig_leadtime.png}
+  \caption{$H=96$ 时测试MAE随预测提前步 $h$ 的变化：(a)~Alice Springs，
+  (b)~Yulara（三种子均值；阴影带为 $\pm$1 标准差）。LNHF-Transformer兼具最低误差与
+  随提前量最慢的误差增长。}
+  \label{fig:leadtime}
+\end{figure}
+
+图~\ref{fig:taylor}~以Taylor图汇总各模型，该图联合编码与观测的相关系数（方位角）、
+预测与观测标准差之比（半径）以及中心化RMSE（到参考点REF的距离）。LNHF-Transformer
+最接近REF（$R = 0.98$，标准差比 $= 1.00$，中心化RMSE $= 0.40$），证实其最好地再现了
+实测功率的幅度与时间变率；iTransformer次之，而Autoformer偏离最远（$R = 0.88$，方差
+被高估）。
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.92\columnwidth]{figures/fig_taylor.png}
+  \caption{Alice Springs、$H=96$ 上的Taylor图，在所有测试样本、时域步与种子上汇集。
+  越接近参考点（REF，即观测）表示相关系数越高、变率越匹配、中心化RMSE越低。
+  LNHF-Transformer最接近REF。}
+  \label{fig:taylor}
+\end{figure}
+
+% ── 第5节：讨论 ───────────────────────────────────────────────
+\section{讨论}
+\label{sec:discussion}
+
+\subsection{框架为何有效}
+
+消融清楚表明精度主要由校正后的未来NWP分支驱动。第一，未来分支提供主导信号：由于
+光伏功率几乎是地表辐照度的直接函数，准确的未来辐照度输入在很大程度上决定了可达到的
+误差下界，移除该分支使MAE膨胀约73\%。iTransformer的变量维注意力捕捉ERA5变量的物理
+协同变化（例如云量与辐照度的反相关），而逐时间步的注意力会掩盖这种关系。
+
+第二，校正模块的贡献依赖提前量：在 $H=24$ 时降低MAE 5.8\%，在 $H=96$ 时降低15.1\%
+（表~\ref{tab:ablation}），因为它所设计去消除的、随提前量累积的偏差在长时域最大。
+$H=48$ 处的小数值不应被当作该模块的整体价值。在辐照偏差大得多的业务NWP
+预报下~\cite{yang2022nwp}，该模块有望贡献更多。
+
+第三，历史分支与门控跨注意力\emph{在ERA5上界下}起辅助作用，但随着NWP质量下降而日益
+重要。当可获得接近完美的未来预报时，每周发电历史基本冗余，因此残差门控
+（式~\ref{eq:gate}）学会仅在不稀释NWP信号处引入历史上下文，使完整模型至少与"仅未来"
+模型一样准确。关键在于，这种冗余并非内在：降质研究（第~\ref{sec:degrade}~节）证明——
+而非仅仅猜测——随着NWP输入向业务质量退化，该分支的贡献单调上升至 $+2.7\%$，途径正是
+图~\ref{fig:attention}~所可视化的天气条件化检索路径。
+
+\subsection{局限性}
+
+我们明确地陈述这些结果的适用范围，而非以致歉口吻。第一，也是最重要的，ERA5是一种
+\emph{再分析}产品——它同化了目标时段的观测，因此远比预测时刻业务上可得的任何预报
+准确。在预测窗口上馈入ERA5代表一种接近完美NWP的情形，故所报告的精度应被解读为架构
+上界而非业务性能。这一范围也解释了消融轮廓：由于未来辐照输入接近真值，它主导精度并
+使历史分支\emph{在此上界下}近乎冗余。受控降质研究（第~\ref{sec:degrade}~节）直接探测
+业务方向：当以提前量斜坡注入预报误差时，历史分支的贡献单调上升，且校正模块在业务偏差
+下有望遵循同样趋势。针对真实业务预报（如ECMWF~HRES或GFS，其误差随提前量增长）的验证，
+仍是部署前的关键下一步。
+
+第二，校正模块假设NWP偏差-天气关系在各季节间平稳。在NWP季节性标定周期强烈的地区，
+可能需要季节条件化的校正机制。
+
+第三，模型未处理在DKASC数据中代表性不足的极端天气事件。通过概率输出头引入不确定性
+量化是一个自然的扩展。
+
+\subsection{未来工作}
+
+三个方向可拓展本工作。校正模块可输出校正后NWP值的分布，从而实现不确定性传播。跨注意力
+机制可增加一个历史天气-发电情景的可学习记忆库。跨DKASC各站的多站迁移学习可提升数据
+稀缺站点的样本效率。
+
+% ── 第6节：结论 ───────────────────────────────────────────────
+\section{结论}
+\label{sec:conclusion}
+
+本文提出了LNHF-Transformer，一种用于多步光伏功率预测的提前量感知NWP校正与异构双分支
+融合框架。该框架针对现有方法的两个局限：未校正NWP系统性偏差的传播，以及对结构异构
+输入使用架构同构的编码器。所提模型端到端地校正ERA5预报偏差，通过PatchTST的分块时序
+注意力编码历史光伏序列、通过iTransformer的变量维注意力编码未来NWP序列，并经由跨注意力
+检索融合两种表示。
+
+在DKASC多站数据上的实验表明，相较四个基线，在24、48、96步预测时域上，于Alice Springs
+取得26\%--29\%、于Yulara取得12\%--23\%的一致MAE提升，且优势在更长提前量下得以保持。
+消融实验确认校正后的未来NWP分支为主导贡献者，校正模块的价值随提前量增长至 $H=96$ 时
+的15\%，并表明门控跨注意力在不损害精度的前提下整合了历史分支。由于ERA5再分析接近完美
+预报，这些结果刻画了该架构的上界行为；一项受控NWP降质研究进一步表明，随着输入质量向
+业务水平退化，历史分支的贡献单调上升，针对业务NWP的完整评估被确定为未来工作的关键
+方向。
+
+该框架确立了一个一般性原则：当异构输入来源具有结构上不同的统计特性时，架构专门化结合
+结构化的跨模态融合，优于将特征拼接进共享编码器。
+
+% ── 必备章节（IEEE Access）─────────────────────────────────────
+\section*{数据可用性声明}
+DKASC数据集公开于
+\url{https://dkasolarcentre.com.au}。ERA5再分析数据可从哥白尼气候数据存储
+\url{https://cds.climate.copernicus.eu}~获取。模型代码与实验脚本将在论文录用后公开
+发布。
+
+\section*{作者贡献}
+徐飞：概念化、方法论、监督、经费获取、写作——审阅与编辑。卢京翔：方法论、软件、
+形式化分析、验证、写作——初稿。
+
+\section*{利益冲突声明}
+作者声明无利益冲突。
+
+\section*{资助}
+本工作部分受陕西省教育厅服务地方经济专项计划（项目号~23JC039）；陕西省科技厅区域
+创新能力引导计划（项目号~2012\,qfy01-14）；以及陕西省创新能力支撑计划——科技资源
+开放共享平台"陕西省智能仪器仪表产业自主关键技术创新与发展共享平台建设"
+（项目号~2023-CX-PT-44）资助。
+
+\section*{AI使用声明}
+本稿件的撰写与修订过程中使用了大语言模型辅助（Claude, Anthropic）。所有技术内容、
+实验设计、结果与结论均由作者全权负责。
+
+% ── 参考文献 ─────────────────────────────────────────────────
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

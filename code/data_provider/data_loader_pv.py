@@ -34,10 +34,24 @@ DATA_DIR = os.path.join(os.path.dirname(__file__), "..", "data_processed")
 
 class PVDualDataset(Dataset):
     def __init__(self, site: str, flag: str, seq_len: int, pred_len: int,
-                 baseline_concat: bool = False):
+                 baseline_concat: bool = False,
+                 nwp_noise: float = 0.0, noise_seed: int = 0):
         assert flag in ("train", "val", "test")
         self.L, self.H = seq_len, pred_len
         self.flag = flag
+        # Controlled degradation of the future NWP (revision experiment): inject
+        # a lead-time-growing systematic bias + Gaussian noise into x_nwp to
+        # emulate an operational forecast. nwp_noise=0 -> exact original path.
+        # Injected on a COPY at read time; the on-disk CSV is never modified.
+        self.nwp_noise = float(nwp_noise)
+        self.noise_seed = int(noise_seed)
+        # fixed per-channel bias direction (deterministic, unit length scaled)
+        if self.nwp_noise > 0:
+            br = np.random.default_rng(1234)
+            self._bias = br.standard_normal(len(NWP_COLS)).astype(np.float32)
+            self._bias *= 0.5  # bias magnitude ~half the noise std at full ramp
+            # lead-time ramp g(t) = (t+1)/H, error grows with forecast horizon
+            self._ramp = ((np.arange(pred_len) + 1) / pred_len).astype(np.float32)
         # NWP appended to history as known-future covariate for concat-style
         # baselines (paper: "predominant strategy is feature concatenation").
         self.baseline_concat = baseline_concat
@@ -89,6 +103,14 @@ class PVDualDataset(Dataset):
         f0, f1 = s + self.L, s + self.L + self.H
         x_hist = self.hist[h0:h1]            # [L, C+1]
         x_nwp = self.nwp[f0:f1]              # [H, M]
+        if self.nwp_noise > 0:
+            # deterministic per (noise_seed, sample i) -> reproducible eval,
+            # while distinct seeds give distinct noise realizations.
+            rng = np.random.default_rng((self.noise_seed + 1) * 1_000_003 + i)
+            g = (self.nwp_noise * self._ramp)[:, None]          # [H,1]
+            x_nwp = x_nwp + g * (self._bias[None, :] +
+                                 rng.standard_normal(x_nwp.shape).astype(np.float32))
+            x_nwp = x_nwp.astype(np.float32)
         y = self.power_n[f0:f1]             # [H]
         if self.baseline_concat:
             # pad NWP to align channel-wise with a single shared encoder:
